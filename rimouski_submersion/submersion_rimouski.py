@@ -417,16 +417,49 @@ def emprise_zoom(prof, transform, res, batiments=None, largeur=2500.0, hauteur=1
     return (x0, y1 - hauteur, x0 + largeur, y1)
 
 
-def fond_de_carte(ax, crs, mode, z_crop, extent, res):
-    if mode == "osm":
+def _gris(ax):
+    """Passe en niveaux de gris clairs la dernière image ajoutée (tuiles OSM en couleur)."""
+    im = ax.get_images()[-1]
+    a = np.asarray(im.get_array())
+    if a.ndim == 3 and a.shape[2] >= 3:
+        a = a.astype("float32")
+        if a.max() > 1.5:
+            a = a / 255.0
+        g = 0.299 * a[..., 0] + 0.587 * a[..., 1] + 0.114 * a[..., 2]
+        g = 1.0 - (1.0 - g) * 0.55                 # éclaircir
+        im.set_data(np.dstack([g, g, g]))
+
+
+def tuiles(ax, crs, mode, zoom="auto"):
+    """Fond de carte en tuiles. mode : esri (gris clair, sans clé) ou osm (mis en gris).
+    Retourne le mode réellement utilisé, ou None si aucune tuile n'a pu être chargée."""
+    import contextily as cx
+    essais = {"esri": ["esri", "osm"], "osm": ["osm", "esri"]}[mode]
+    erreur = None
+    for m in essais:
         try:
-            import contextily as cx
-            cx.add_basemap(ax, crs=crs.to_string(), source=cx.providers.CartoDB.Positron,
-                           attribution="© OpenStreetMap, © CARTO", attribution_size=5,
-                           zorder=0)
-            return "osm"
+            if m == "esri":
+                cx.add_basemap(ax, crs=crs.to_string(), source=cx.providers.Esri.WorldGrayCanvas,
+                               attribution="Fond : Esri, HERE, Garmin, © OpenStreetMap",
+                               attribution_size=5, zoom=zoom, zorder=0)
+            else:
+                cx.add_basemap(ax, crs=crs.to_string(), source=cx.providers.OpenStreetMap.Mapnik,
+                               attribution="© contributeurs OpenStreetMap",
+                               attribution_size=5, zoom=zoom, zorder=0)
+                _gris(ax)
+            return m
+        except Exception as e:
+            erreur = e
+    raise erreur
+
+
+def fond_de_carte(ax, crs, mode, z_crop, extent, res):
+    if mode in ("esri", "osm"):
+        try:
+            return tuiles(ax, crs, mode)
         except Exception as e:  # pas d'Internet ou contextily absent
-            print(f"  (fond OpenStreetMap indisponible : {type(e).__name__} — relief ombré)")
+            print(f"  (fond de carte en ligne indisponible : {type(e).__name__} — relief ombré ;"
+                  " installez contextily : pip install contextily)")
     ax.imshow(ombrage(z_crop, res), cmap="gray", vmin=-0.15, vmax=1.05, extent=extent,
               interpolation="bilinear", zorder=0)
     return "relief"
@@ -456,7 +489,17 @@ def barre_echelle(ax, extent):
             zorder=20)
 
 
-def encart(fig, ax, terre, emprise_carte, emprise_rim, crs):
+def _essaie_tuiles(ax, crs, fond):
+    try:
+        tuiles(ax, crs, fond, zoom=7)
+        for t in ax.texts:            # pas d'attribution dans l'encart (déjà sur la carte)
+            t.set_visible(False)
+        return True
+    except Exception:
+        return False
+
+
+def encart(fig, ax, terre, emprise_carte, emprise_rim, crs, fond="relief"):
     ins = ax.inset_axes([0.775, 0.735, 0.215, 0.255])
     ins.set_facecolor("white")
     cx_, cy_ = (emprise_rim[0] + emprise_rim[2]) / 2, (emprise_rim[1] + emprise_rim[3]) / 2
@@ -466,6 +509,10 @@ def encart(fig, ax, terre, emprise_carte, emprise_rim, crs):
     if terre is not None and len(terre):
         terre.plot(ax=ins, facecolor="#f2f2f2", edgecolor="black", lw=0.6)
         ins.set_facecolor("#ffffff")
+        ins.set_xlim(cx_ - demi, cx_ + demi)
+        ins.set_ylim(cy_ - demi * 0.85, cy_ + demi * 0.85)
+    elif fond in ("esri", "osm") and _essaie_tuiles(ins, crs, fond):
+        pass
     else:
         ins.add_patch(Rectangle(emprise_rim[:2], emprise_rim[2] - emprise_rim[0],
                                 emprise_rim[3] - emprise_rim[1], fc="#e5e5e5", ec="k", lw=0.5))
@@ -506,9 +553,9 @@ def carte(prof, repos, z, transform, crs, res, emprise, titre, sous_titre, enjeu
     ax.set_ylim(extent[2], extent[3])
     ax.set_aspect("equal")
     type_fond = fond_de_carte(ax, crs, fond, z[rs, cs], extent, res)
-    if type_fond == "relief":
-        zc = z[rs, cs]
-        eau = ~np.isfinite(zc) | (zc < z_estran)
+    zc = z[rs, cs]
+    eau = (~np.isfinite(zc) if type_fond == "relief" else np.zeros(zc.shape, bool)) | (zc < z_estran)
+    if eau.any():
         ax.imshow(np.ma.masked_where(~eau, eau.astype("uint8")),
                   cmap=ListedColormap([COUL_FLEUVE]), extent=extent,
                   interpolation="nearest", zorder=1)
@@ -562,7 +609,7 @@ def carte(prof, repos, z, transform, crs, res, emprise, titre, sous_titre, enjeu
         leg = ax.legend(handles=elems, loc="lower left", **opts)
     leg._legend_box.align = "left"
     leg.set_zorder(25)
-    encart(fig, ax, terre, emprise, emprise_rim, crs)
+    encart(fig, ax, terre, emprise, emprise_rim, crs, fond)
     fleche_nord(ax)
     barre_echelle(ax, extent)
     ax.set_xticks([])
@@ -622,8 +669,9 @@ def main():
                    default=SCENARIOS_DEFAUT)
     p.add_argument("--res", type=float, default=RESOLUTION_DEFAUT)
     p.add_argument("--prefixe", default="RIM_")
-    p.add_argument("--fond", choices=["osm", "relief"], default="osm",
-                   help="fond de carte : OpenStreetMap (Internet) ou relief ombré")
+    p.add_argument("--fond", choices=["esri", "osm", "relief"], default="esri",
+                   help="fond de carte : esri (gris clair, Internet), osm (OpenStreetMap "
+                        "en gris, Internet) ou relief (relief ombré, hors ligne)")
     p.add_argument("--zoom", type=float, nargs=4, metavar=("XMIN", "YMIN", "XMAX", "YMAX"),
                    help="emprise du zoom (EPSG:32198) ; défaut : secteur le plus touché")
     p.add_argument("--z-estran", type=float, default=Z_ESTRAN_DEFAUT,
