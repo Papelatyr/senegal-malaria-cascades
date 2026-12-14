@@ -70,6 +70,7 @@ HORIZONS_DEFAUT = [2060, 2100]
 SCENARIOS_DEFAUT = ["vagues", "repos"]   # vagues = total water level ; repos = still
 RESOLUTION_DEFAUT = 2.0                  # m (1 = pleine résolution, beaucoup de mémoire)
 SORTIES_DEFAUT = "sorties_rimouski"
+FOND_DEFAUT = "ombrage"   # ombrage (hills.vrt) | satellite | esri | osm | relief
 Z_ESTRAN_DEFAUT = 0.0     # m CGVD28 : sous cette altitude = fleuve / estran (affiché en eau)
 # =========================================================================== #
 
@@ -491,7 +492,35 @@ def dans(g, emp):
     return int(((pts.x >= emp[0]) & (pts.x <= emp[2]) & (pts.y >= emp[1]) & (pts.y <= emp[3])).sum())
 
 
+TUILES_OMBRAGE = []     # tuiles hills/RIM_*.tif (renseigné dans main)
+
+
+def lire_ombrage(extent, max_px=3000):
+    """Ombrage précalculé (hills.vrt, tuiles RIM_) sur l'emprise de la carte, à la
+    résolution d'affichage. NoData (0) = eau."""
+    x0, x1, y0, y1 = extent
+    res = max((x1 - x0) / max_px, (y1 - y0) / max_px, 1.0)
+    srcs = [rasterio.open(t) for t in TUILES_OMBRAGE]
+    try:
+        a, _ = merge(srcs, bounds=(x0, y0, x1, y1), res=res, nodata=0,
+                     resampling=Resampling.average if res > 1.5 else Resampling.bilinear)
+    finally:
+        for s_ in srcs:
+            s_.close()
+    return np.ma.masked_equal(a[0], 0)
+
+
 def fond_de_carte(ax, crs, mode, z_crop, extent, res):
+    if mode == "ombrage":
+        if TUILES_OMBRAGE:
+            try:
+                ax.imshow(lire_ombrage(extent), cmap="gray", vmin=30, vmax=255, extent=extent,
+                          interpolation="bilinear", zorder=0)
+                return "ombrage"
+            except Exception as e:
+                print(f"  (hills.vrt illisible : {type(e).__name__} — ombrage recalculé)")
+        else:
+            print("  (hills.vrt introuvable — ombrage recalculé à partir du MNT)")
     if mode in ("satellite", "esri", "osm"):
         try:
             return tuiles(ax, crs, mode)
@@ -549,7 +578,7 @@ def encart(fig, ax, terre, emprise_carte, emprise_rim, crs, fond="relief"):
         ins.set_facecolor("#ffffff")
         ins.set_xlim(cx_ - demi, cx_ + demi)
         ins.set_ylim(cy_ - demi * 0.85, cy_ + demi * 0.85)
-    elif fond in ("satellite", "esri", "osm") and _essaie_tuiles(ins, crs, fond):
+    elif _essaie_tuiles(ins, crs, fond if fond in ("satellite", "esri", "osm") else "esri"):
         pass
     else:
         ins.add_patch(Rectangle(emprise_rim[:2], emprise_rim[2] - emprise_rim[0],
@@ -592,7 +621,8 @@ def carte(prof, repos, z, transform, crs, res, emprise, titre, sous_titre, enjeu
     ax.set_aspect("equal")
     type_fond = fond_de_carte(ax, crs, fond, z[rs, cs], extent, res)
     zc = z[rs, cs]
-    eau = (~np.isfinite(zc) if type_fond == "relief" else np.zeros(zc.shape, bool)) | (zc < z_estran)
+    eau = (~np.isfinite(zc) if type_fond in ("relief", "ombrage")
+           else np.zeros(zc.shape, bool)) | (zc < z_estran)
     satellite = type_fond == "satellite"
     if satellite:
         eau[:] = False          # l'image montre déjà l'eau
@@ -714,10 +744,11 @@ def main():
                    default=SCENARIOS_DEFAUT)
     p.add_argument("--res", type=float, default=RESOLUTION_DEFAUT)
     p.add_argument("--prefixe", default="RIM_")
-    p.add_argument("--fond", choices=["satellite", "esri", "osm", "relief"],
-                   default="satellite",
-                   help="fond de carte : satellite (image réelle, Internet), esri (gris "
-                        "clair), osm (OpenStreetMap en gris) ou relief (hors ligne)")
+    p.add_argument("--fond", choices=["ombrage", "satellite", "esri", "osm", "relief"],
+                   default=FOND_DEFAUT,
+                   help="fond de carte : ombrage (hills.vrt, LiDAR, hors ligne), satellite "
+                        "(image réelle, Internet), esri (gris clair), osm (OpenStreetMap en "
+                        "gris) ou relief (ombrage recalculé)")
     p.add_argument("--zoom", type=float, nargs=4, metavar=("XMIN", "YMIN", "XMAX", "YMAX"),
                    help="emprise du zoom (EPSG:32198) ; défaut : secteur le plus touché")
     p.add_argument("--z-estran", type=float, default=Z_ESTRAN_DEFAUT,
@@ -733,6 +764,10 @@ def main():
         sys.exit(f"mnt.vrt introuvable dans {a.donnees}\n-> Vérifiez DONNEES dans la "
                  "section CONFIGURATION en haut du fichier (réseau UQAR / VPN connecté ?).")
     print(f"MNT : {vrt}")
+    hills = os.path.join(os.path.dirname(vrt), "hills.vrt")
+    if a.fond == "ombrage" and os.path.exists(hills):
+        TUILES_OMBRAGE[:] = [t for t in tuiles_rimouski(hills, a.prefixe) if os.path.exists(t)]
+        print(f"Ombrage : {hills} ({len(TUILES_OMBRAGE)} tuiles {a.prefixe}*)")
     tuiles = tuiles_rimouski(vrt, a.prefixe)
     if not tuiles:
         sys.exit(f"Aucune tuile « {a.prefixe}* » dans {vrt}")
