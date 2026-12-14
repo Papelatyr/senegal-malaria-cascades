@@ -1,43 +1,43 @@
-# Submersion côtière — Rimouski
+# Submersion côtière — Rimouski (niveau d'eau total)
 
-`submersion_rimouski.py` affiche en bleu la zone submergée (lame d'eau, m) à Rimouski
-pour une série de niveaux d'eau, en panneaux empilés (un par niveau).
+`submersion_rimouski.py` cartographie la hauteur d'eau à Rimouski pour les scénarios
+SSP5-8.5 (élévation médiane du niveau marin, p50), horizons 2060 et 2100 :
 
-* MNT : `mnt.vrt` (EPSG:32198, 1 m) — seules les tuiles `RIM_*.tif` sont lues.
-* Masque : `MASK.gpkg` (dossier `2100_ssp585-slr-p50`) — par défaut son contour
-  est tracé en rouge comme référence (`--mask-role contour`). Autres choix :
-  `mer` (polygones = fleuve d'où part l'eau), `exclure`, `aucun`.
-* Méthode : baignoire **connectée** (connexité 8) : une cellule est inondée si
-  z < niveau et qu'elle est reliée à la mer. `--bathtub` désactive la connexité.
+* **avec vagues (total water level)** = couches `still_water_level` + `total_water_level`
+  de `MASK.gpkg` (disjointes) ;
+* **au repos** = couche `still_water_level` seule.
 
-## Installation
+Hauteur d'eau = niveau d'eau de la zone (`level`) − altitude du sol (MNT, CGVD28),
+comme dans l'analyse d'exposition. Seules les tuiles `RIM_*` de `mnt.vrt` sont lues.
 
-```bash
-pip install rasterio geopandas pyogrio scipy matplotlib
+## Données attendues (dossier `DONNEES`, cherchées automatiquement)
+
+```
+v3/
+  20261029_mnt/mnt.vrt + tiles/RIM_*.tif
+  2060_ssp585-slr-p50/MASK.gpkg, infra-batiments.gpkg, infra-puits.gpkg, infra-installations.gpkg
+  2100_ssp585-slr-p50/(mêmes fichiers)
+  .../donnees_auxiliaires/ne_10m_land.geojson   (encart, facultatif)
 ```
 
-## Lancement le plus simple
-
-Ouvrez `submersion_rimouski.py`, vérifiez la ligne `DONNEES = ...` dans la
-section CONFIGURATION (dossier des données, par défaut sur le serveur UQAR ;
-mnt.vrt et MASK.gpkg y sont cherchés automatiquement), puis lancez :
+## Lancement
 
 ```bash
+pip install rasterio geopandas pyogrio scipy matplotlib contextily
 python submersion_rimouski.py
 ```
 
-## Utilisation en ligne de commande
+Options : `--horizons 2100`, `--scenarios vagues`, `--zoom XMIN YMIN XMAX YMAX`
+(EPSG:32198), `--fond relief` (sans Internet), `--res 1`, `--z-estran 0`.
 
-Le dossier contenant `mnt.vrt` doit aussi contenir `tiles/RIM_003316.tif`,
-`tiles/RIM_004058.tif` et `tiles/RIM_004676.tif`.
+## Sorties (`sorties_rimouski/`)
 
-```bash
-python submersion_rimouski.py --vrt /chemin/mnt.vrt --mask /chemin/MASK.gpkg --niveaux 3 3.5 4 4.5 5 6 --res 2 --out sorties_rimouski
-```
+| Fichier | Contenu |
+|---|---|
+| `carte_vagues_2100.png` … | carte de Rimouski : hauteur d'eau par classe, zone au repos hachurée, enjeux exposés, encart, nord, échelle |
+| `carte_vagues_2100_zoom.png` … | zoom automatique sur le secteur comptant le plus de bâtiments exposés |
+| `comparaison_scenarios.png` | panneaux empilés : 2060 / 2100 × repos / vagues |
+| `hauteur_eau_<scenario>_<horizon>.tif` | hauteur d'eau (m) |
+| `bilan_rimouski.csv` | superficie par classe de hauteur, enjeux exposés |
 
-Sorties : `submersion_rimouski.png` (figure empilée), `submersion_<h>m.png`,
-`lame_eau_<h>m.tif`, `superficies.csv`.
-
-Les niveaux doivent être dans le même référentiel vertical que le MNT
-(vérifier CGVD2013 vs CGVD28). `--res 1` donne la pleine résolution mais
-demande beaucoup de mémoire (~41 × 29 km).
+Les images de `exemple/` sont faites sur des **données fictives** (mise en page seulement).
