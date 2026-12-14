@@ -200,11 +200,14 @@ BLEUS = LinearSegmentedColormap.from_list(
 
 def ombrage(z, res):
     zf = np.where(np.isnan(z), np.nanmin(z) if np.isfinite(np.nanmin(z)) else 0, z)
-    hs = LightSource(azdeg=315, altdeg=45).hillshade(zf, vert_exag=2, dx=res, dy=res)
-    return np.ma.masked_where(np.isnan(z), hs)
+    hs = LightSource(azdeg=315, altdeg=45).hillshade(zf, vert_exag=6, dx=res, dy=res)
+    lo, hi = np.nanpercentile(z, [2, 98]) if np.isfinite(z).any() else (0, 1)
+    alt = np.clip((zf - lo) / max(hi - lo, 1e-6), 0, 1)
+    img = 0.55 * hs + 0.45 * (0.35 + 0.65 * alt)     # ombrage + altitude (clair = haut)
+    return np.ma.masked_where(np.isnan(z), img)
 
 
-def emprise_zoom(lames, z, marge=40):
+def emprise_zoom(lames, z, marge=None):
     """Cadre ajusté à la plus grande zone inondée (+ marge en pixels)."""
     tout = np.zeros(z.shape, bool)
     for l in lames:
@@ -212,14 +215,23 @@ def emprise_zoom(lames, z, marge=40):
     if not tout.any():
         return slice(None), slice(None)
     r, c = np.where(tout)
+    if marge is None:   # ~8 % de l'étendue inondée, pour voir le fleuve et l'arrière-pays
+        marge = int(0.08 * max(r.max() - r.min(), c.max() - c.min())) + 10
     r0, r1 = max(r.min() - marge, 0), min(r.max() + marge, z.shape[0])
     c0, c1 = max(c.min() - marge, 0), min(c.max() + marge, z.shape[1])
     return slice(r0, r1), slice(c0, c1)
 
 
-def dessiner(ax, hs, lame, extent, vmax, fond_mer, contour=None):
-    ax.set_facecolor("#9cc9ea" if fond_mer else "white")
-    ax.imshow(hs, cmap="gray", vmin=0, vmax=1, extent=extent, interpolation="bilinear")
+COUL_FLEUVE = "#b7c9d9"
+
+
+def dessiner(ax, hs, lame, extent, vmax, mer=None, contour=None):
+    ax.set_facecolor(COUL_FLEUVE)        # NoData (hors levé) = fleuve
+    ax.imshow(hs, cmap="gray", vmin=-0.15, vmax=1.05, extent=extent,
+              interpolation="bilinear")
+    if mer is not None and mer.any():
+        ax.imshow(np.ma.masked_where(~mer, mer), cmap=LinearSegmentedColormap.from_list(
+            "f", [COUL_FLEUVE, COUL_FLEUVE]), extent=extent, interpolation="nearest")
     im = ax.imshow(lame, cmap=BLEUS, vmin=0, vmax=vmax, extent=extent,
                    interpolation="nearest", alpha=0.9)
     if contour is not None and contour.any():
@@ -358,8 +370,8 @@ def main():
     cax = fig.add_subplot(gs[0])
     for i, (h, lame) in enumerate(zip(niveaux, lames)):
         ax = fig.add_subplot(gs[i + 1])
-        im = dessiner(ax, hs, lame[rs, cs], extent, vmax, masque_mer is not None,
-                       None if contour is None else contour[rs, cs])
+        im = dessiner(ax, hs, lame[rs, cs], extent, vmax, graines[rs, cs],
+                      None if contour is None else contour[rs, cs])
         aire = lignes[i][1]
         ax.text(-0.02, 0.5, f"$h$ = {h:g} m", transform=ax.transAxes,
                 ha="right", va="center", fontsize=14)
@@ -372,14 +384,22 @@ def main():
     cb.ax.xaxis.set_ticks_position("bottom")
     cax.set_title("Lame d'eau (m) — submersion à Rimouski selon le niveau d'eau",
                   fontsize=12)
+    from matplotlib.patches import Patch
+    from matplotlib.lines import Line2D
+    elems = [Patch(fc=COUL_FLEUVE, ec="none", label="Fleuve")]
+    if contour is not None:
+        elems.append(Line2D([], [], color="red", lw=1.2,
+                            label=f"Contour {os.path.basename(a.mask)}"))
+    fig.legend(handles=elems, loc="upper right", ncol=len(elems), frameon=False,
+               fontsize=9, bbox_to_anchor=(0.98, 0.995))
     fig.savefig(os.path.join(a.out, "submersion_rimouski.png"), dpi=200)
     plt.close(fig)
 
     # une carte par niveau
     for h, lame, (_, aire, _) in zip(niveaux, lames, lignes):
         fig, ax = plt.subplots(figsize=(12, 12 * ratio + 1.2))
-        im = dessiner(ax, hs, lame[rs, cs], extent, vmax, masque_mer is not None,
-                       None if contour is None else contour[rs, cs])
+        im = dessiner(ax, hs, lame[rs, cs], extent, vmax, graines[rs, cs],
+                      None if contour is None else contour[rs, cs])
         echelle(ax, extent)
         ax.set_title(f"Rimouski — niveau d'eau {h:g} m  ({aire:.2f} km² submergés)")
         fig.colorbar(im, ax=ax, orientation="horizontal", fraction=0.04, pad=0.03,
