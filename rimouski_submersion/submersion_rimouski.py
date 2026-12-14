@@ -131,14 +131,43 @@ def tuiles_rimouski(vrt_path, prefixe="RIM_"):
     return chemins
 
 
-def lire_mnt(tuiles, res):
+def emprise_tuiles(tuiles):
     manquantes = [t for t in tuiles if not os.path.exists(t)]
     if manquantes:
         sys.exit("Tuiles introuvables :\n  " + "\n  ".join(manquantes))
+    b = []
+    for t in tuiles:
+        with rasterio.open(t) as src:
+            b.append(src.bounds)
+            crs = src.crs
+    return (min(v.left for v in b), min(v.bottom for v in b),
+            max(v.right for v in b), max(v.top for v in b)), crs
+
+
+def emprise_zones(masques, bornes_rim, marge=500.0):
+    """Emprise des zones submergées de MASK.gpkg dans l'emprise de Rimouski (+ marge)."""
+    import pyogrio
+    xs0, ys0, xs1, ys1 = [], [], [], []
+    for m in masques:
+        for lay in lister_couches(m):
+            try:
+                _, bb = pyogrio.read_bounds(m, layer=lay, bbox=tuple(bornes_rim))
+            except Exception:
+                continue
+            if bb.size:
+                xs0.append(bb[0].min()); ys0.append(bb[1].min())
+                xs1.append(bb[2].max()); ys1.append(bb[3].max())
+    if not xs0:
+        return None
+    return (max(min(xs0) - marge, bornes_rim[0]), max(min(ys0) - marge, bornes_rim[1]),
+            min(max(xs1) + marge, bornes_rim[2]), min(max(ys1) + marge, bornes_rim[3]))
+
+
+def lire_mnt(tuiles, res, emprise=None):
     srcs = [rasterio.open(t) for t in tuiles]
     try:
         crs = srcs[0].crs
-        z, transform = merge(srcs, res=res, nodata=np.nan, dtype="float32",
+        z, transform = merge(srcs, bounds=emprise, res=res, nodata=np.nan, dtype="float32",
                              resampling=Resampling.average if res > 1 else Resampling.bilinear)
     finally:
         for s in srcs:
@@ -395,9 +424,19 @@ def encart(fig, ax, terre, emprise_carte, emprise_rim, crs):
 COUL_FLEUVE = "#c9dcea"
 
 
+MAX_PIXELS_AFFICHAGE = 2500   # au-delà, l'image est sous-échantillonnée pour le dessin
+
+
+def pas_affichage(forme):
+    return max(1, int(np.ceil(max(forme) / MAX_PIXELS_AFFICHAGE)))
+
+
 def carte(prof, repos, z, transform, crs, res, emprise, titre, sous_titre, enjeux_d,
           fond, terre, emprise_rim, chemin, scenario, z_estran=0.0):
     rs, cs, extent = fenetre(transform, prof.shape, emprise)
+    k = pas_affichage((rs.stop - rs.start, cs.stop - cs.start))
+    rs, cs = slice(rs.start, rs.stop, k), slice(cs.start, cs.stop, k)
+    res = res * k
     p = prof[rs, cs]
     fig, ax = plt.subplots(figsize=(11, 11 * (extent[3] - extent[2]) / (extent[1] - extent[0])
                                     + 0.9))
@@ -477,6 +516,9 @@ def carte(prof, repos, z, transform, crs, res, emprise, titre, sous_titre, enjeu
 
 def comparaison(resultats, z, transform, res, emprise, chemin):
     rs, cs, extent = fenetre(transform, z.shape, emprise)
+    k = pas_affichage((rs.stop - rs.start, cs.stop - cs.start))
+    rs, cs = slice(rs.start, rs.stop, k), slice(cs.start, cs.stop, k)
+    res = res * k
     hs = ombrage(z[rs, cs], res)
     n = len(resultats)
     ratio = (extent[3] - extent[2]) / (extent[1] - extent[0])
@@ -539,8 +581,24 @@ def main():
     if not tuiles:
         sys.exit(f"Aucune tuile « {a.prefixe}* » dans {vrt}")
     print(f"Tuiles Rimouski ({len(tuiles)}) :", *[os.path.basename(t) for t in tuiles])
+    bornes_rim, _ = emprise_tuiles(tuiles)
+    dossiers = {}
+    for hor in sorted(a.horizons):
+        d = dossier_horizon(a.donnees, hor)
+        if d is None:
+            print(f"! Dossier {hor}_{SCENARIO_SSP} (avec MASK.gpkg) introuvable : horizon ignoré")
+        else:
+            dossiers[hor] = d
+    if not dossiers:
+        sys.exit("Aucun MASK.gpkg trouvé pour les horizons demandés.")
+    emp = emprise_zones([os.path.join(d, "MASK.gpkg") for d in dossiers.values()], bornes_rim)
+    if emp is None:
+        print("  ! aucune zone submergée trouvée dans l'emprise Rimouski : MNT lu en entier")
+    else:
+        print(f"  bande côtière utile : {(emp[2] - emp[0]) / 1000:.1f} x "
+              f"{(emp[3] - emp[1]) / 1000:.1f} km")
     print(f"Lecture du MNT à {a.res:g} m ...")
-    z, transform, crs = lire_mnt(tuiles, a.res)
+    z, transform, crs = lire_mnt(tuiles, a.res, emp)
     forme = z.shape
     bornes = array_bounds(forme[0], forme[1], transform)
     print(f"  grille {forme[1]} x {forme[0]}, z de {np.nanmin(z):.2f} à {np.nanmax(z):.2f} m")
@@ -559,11 +617,7 @@ def main():
 
     os.makedirs(a.out, exist_ok=True)
     lignes, resultats = [], {}
-    for hor in sorted(a.horizons):
-        dossier = dossier_horizon(a.donnees, hor)
-        if dossier is None:
-            print(f"! Dossier {hor}_{SCENARIO_SSP} (avec MASK.gpkg) introuvable : horizon ignoré")
-            continue
+    for hor, dossier in dossiers.items():
         mask = os.path.join(dossier, "MASK.gpkg")
         print(f"\n=== Horizon {hor} — {mask}")
         print("  couches :", lister_couches(mask))
