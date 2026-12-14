@@ -218,6 +218,54 @@ def niveaux_par_zone(dossier):
     return table
 
 
+def points_niveau(dossier, genre, bornes, crs, marge=30000.0):
+    """Points des enjeux (x, y, level) de la couche « still » ou « total » autour de Rimouski.
+    Sert à donner un niveau d'eau aux zones de MASK.gpkg qui n'en portent pas."""
+    import pyogrio
+    xs, ys, lv = [], [], []
+    for etendue in ((bornes[0] - marge, bornes[1] - marge, bornes[2] + marge, bornes[3] + marge),
+                    None):
+        for f in ("infra-batiments.gpkg", "infra-puits.gpkg", "infra-installations.gpkg"):
+            p = os.path.join(dossier, f)
+            if not os.path.exists(p):
+                continue
+            for l in lister_couches(p):
+                if genre not in l.lower():
+                    continue
+                d = pyogrio.read_dataframe(p, layer=l, columns=["level"], bbox=etendue)
+                if d.crs is not None and crs is not None and d.crs != crs:
+                    d = d.to_crs(crs)
+                d = d[d["level"].notna() & ~d.geometry.is_empty]
+                pt = d.geometry.representative_point()
+                xs.append(pt.x.values); ys.append(pt.y.values); lv.append(d["level"].values)
+        if xs and sum(len(v) for v in xs):
+            break
+        xs, ys, lv = [], [], []
+    if not xs:
+        return None
+    return np.concatenate(xs), np.concatenate(ys), np.concatenate(lv).astype("float64")
+
+
+def niveau_plus_proche(masque, transform, pts, k=3):
+    """Niveau d'eau de chaque cellule du masque = médiane des k enjeux les plus proches."""
+    from scipy.spatial import cKDTree
+    x, y, lv = pts
+    k = min(k, len(lv))
+    arbre = cKDTree(np.column_stack([x, y]))
+    r, c = np.nonzero(masque)
+    out = np.full(masque.shape, np.nan, "float32")
+    dmax = 0.0
+    for i in range(0, r.size, 2_000_000):          # par blocs (mémoire)
+        rr, cc = r[i:i + 2_000_000], c[i:i + 2_000_000]
+        cx = transform.c + (cc + 0.5) * transform.a
+        cy = transform.f + (rr + 0.5) * transform.e
+        d, j = arbre.query(np.column_stack([cx, cy]), k=k)
+        v = lv[j] if k == 1 else np.median(lv[j], axis=1)
+        out[rr, cc] = v
+        dmax = max(dmax, float(np.max(d)))
+    return out, dmax
+
+
 def champ_niveau(g):
     for c in ("level", "niveau", "wl", "twl", "swl", "water_level"):
         for col in g.columns:
@@ -247,13 +295,27 @@ def raster_niveaux(mask_path, dossier, forme, transform, crs, scenario):
             infos.append(f"{lay} : aucune zone à Rimouski")
             continue
         col = champ_niveau(g)
+        genre = "still" if lay == c_repos else "total"
+        if col is None and "zone" not in g.columns:
+            # MASK sans attribut : niveau repris des enjeux les plus proches (même couche)
+            pts = points_niveau(dossier, genre, bornes, crs)
+            if pts is None:
+                sys.exit(f"Couche « {lay} » de MASK.gpkg sans niveau d'eau, et aucun enjeu "
+                         f"« {genre} » avec un champ level dans {dossier}.")
+            m = rasterize(((geom, 1) for geom in g.geometry), out_shape=forme,
+                          transform=transform, fill=0, dtype="uint8").astype(bool)
+            r, dmax = niveau_plus_proche(m, transform, pts)
+            ok = m & ~np.isnan(r)
+            niveau[ok] = r[ok]
+            if lay == c_repos:
+                repos |= ok
+            infos.append(f"{lay} : {len(g)} polygone(s) ; niveau repris de {len(pts[2])} "
+                         f"enjeux proches ({np.nanmin(r):.2f}–{np.nanmax(r):.2f} m, "
+                         f"distance max {dmax / 1000:.1f} km)")
+            continue
         if col is None:
-            if "zone" not in g.columns:
-                sys.exit(f"Couche « {lay} » de MASK.gpkg : ni champ de niveau d'eau, ni champ "
-                         f"« zone ». Colonnes : {list(g.columns)}")
             if table is None:
                 table = niveaux_par_zone(dossier)
-            genre = "still" if lay == c_repos else "total"
             g = g.assign(level=[table.get((genre, zn)) for zn in g["zone"]])
             g["level"] = g["level"].astype(float)
             manquant = g["level"].isna().sum()
