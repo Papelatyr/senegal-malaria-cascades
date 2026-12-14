@@ -431,14 +431,20 @@ def _gris(ax):
 
 
 def tuiles(ax, crs, mode, zoom="auto"):
-    """Fond de carte en tuiles. mode : esri (gris clair, sans clé) ou osm (mis en gris).
+    """Fond de carte en tuiles. mode : satellite (image réelle), esri (gris clair) ou osm
+    (mis en gris), tous sans clé.
     Retourne le mode réellement utilisé, ou None si aucune tuile n'a pu être chargée."""
     import contextily as cx
-    essais = {"esri": ["esri", "osm"], "osm": ["osm", "esri"]}[mode]
+    essais = {"satellite": ["satellite", "esri", "osm"], "esri": ["esri", "osm"],
+              "osm": ["osm", "esri"]}[mode]
     erreur = None
     for m in essais:
         try:
-            if m == "esri":
+            if m == "satellite":
+                cx.add_basemap(ax, crs=crs.to_string(), source=cx.providers.Esri.WorldImagery,
+                               attribution="Imagerie : Esri, Maxar, Earthstar Geographics",
+                               attribution_size=5, zoom=zoom, zorder=0)
+            elif m == "esri":
                 cx.add_basemap(ax, crs=crs.to_string(), source=cx.providers.Esri.WorldGrayCanvas,
                                attribution="Fond : Esri, HERE, Garmin, © OpenStreetMap",
                                attribution_size=5, zoom=zoom, zorder=0)
@@ -454,7 +460,7 @@ def tuiles(ax, crs, mode, zoom="auto"):
 
 
 def fond_de_carte(ax, crs, mode, z_crop, extent, res):
-    if mode in ("esri", "osm"):
+    if mode in ("satellite", "esri", "osm"):
         try:
             return tuiles(ax, crs, mode)
         except Exception as e:  # pas d'Internet ou contextily absent
@@ -511,7 +517,7 @@ def encart(fig, ax, terre, emprise_carte, emprise_rim, crs, fond="relief"):
         ins.set_facecolor("#ffffff")
         ins.set_xlim(cx_ - demi, cx_ + demi)
         ins.set_ylim(cy_ - demi * 0.85, cy_ + demi * 0.85)
-    elif fond in ("esri", "osm") and _essaie_tuiles(ins, crs, fond):
+    elif fond in ("satellite", "esri", "osm") and _essaie_tuiles(ins, crs, fond):
         pass
     else:
         ins.add_patch(Rectangle(emprise_rim[:2], emprise_rim[2] - emprise_rim[0],
@@ -555,6 +561,9 @@ def carte(prof, repos, z, transform, crs, res, emprise, titre, sous_titre, enjeu
     type_fond = fond_de_carte(ax, crs, fond, z[rs, cs], extent, res)
     zc = z[rs, cs]
     eau = (~np.isfinite(zc) if type_fond == "relief" else np.zeros(zc.shape, bool)) | (zc < z_estran)
+    satellite = type_fond == "satellite"
+    if satellite:
+        eau[:] = False          # l'image montre déjà l'eau
     if eau.any():
         ax.imshow(np.ma.masked_where(~eau, eau.astype("uint8")),
                   cmap=ListedColormap([COUL_FLEUVE]), extent=extent,
@@ -577,6 +586,8 @@ def carte(prof, repos, z, transform, crs, res, emprise, titre, sous_titre, enjeu
                          linewidths=0.5, label="Puits exposé"),
            "installations": dict(marker="P", s=110, facecolor="#e2231a", edgecolor="white",
                                  linewidths=0.8, label="Installation de santé exposée")}
+    if satellite:      # symboles lisibles sur une photo
+        sym["batiments"].update(edgecolor="white", linewidths=0.9, s=9)
     xmin, xmax, ymin, ymax = extent
     for t, g in enjeux_d.items():
         if g is None or not len(g):
@@ -593,7 +604,8 @@ def carte(prof, repos, z, transform, crs, res, emprise, titre, sous_titre, enjeu
                                     label=f"{lab} ({int(sel.sum())})"))
     # légende
     elems = [Patch(fc=c, ec="#888", lw=0.4, label=l) for c, l in zip(COUL, ETIQ)]
-    elems.append(Patch(fc=COUL_FLEUVE, ec="#888", lw=0.4, label="Fleuve / estran"))
+    if not satellite:
+        elems.append(Patch(fc=COUL_FLEUVE, ec="#888", lw=0.4, label="Fleuve / estran"))
     allongee = (extent[3] - extent[2]) / (extent[1] - extent[0]) < 0.6
     if elems_sup and not allongee:
         elems += [Patch(visible=False, label=" ")] + elems_sup
@@ -669,9 +681,10 @@ def main():
                    default=SCENARIOS_DEFAUT)
     p.add_argument("--res", type=float, default=RESOLUTION_DEFAUT)
     p.add_argument("--prefixe", default="RIM_")
-    p.add_argument("--fond", choices=["esri", "osm", "relief"], default="esri",
-                   help="fond de carte : esri (gris clair, Internet), osm (OpenStreetMap "
-                        "en gris, Internet) ou relief (relief ombré, hors ligne)")
+    p.add_argument("--fond", choices=["satellite", "esri", "osm", "relief"],
+                   default="satellite",
+                   help="fond de carte : satellite (image réelle, Internet), esri (gris "
+                        "clair), osm (OpenStreetMap en gris) ou relief (hors ligne)")
     p.add_argument("--zoom", type=float, nargs=4, metavar=("XMIN", "YMIN", "XMAX", "YMAX"),
                    help="emprise du zoom (EPSG:32198) ; défaut : secteur le plus touché")
     p.add_argument("--z-estran", type=float, default=Z_ESTRAN_DEFAUT,
