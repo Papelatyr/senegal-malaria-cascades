@@ -21,7 +21,7 @@ Sorties (dans --out) :
   - lame_eau_<h>m.tif            : GeoTIFF de la lame d'eau (m)
   - superficies.csv              : superficie inondée par niveau
 
-Lancement : vérifiez DRIVE dans la section CONFIGURATION, puis
+Lancement : vérifiez DONNEES dans la section CONFIGURATION, puis
   python submersion_rimouski.py
   (ou bouton « Exécuter » dans Spyder / VS Code / PyCharm)
 
@@ -53,19 +53,32 @@ from matplotlib.colors import LinearSegmentedColormap, LightSource  # noqa: E402
 # =========================================================================== #
 #  CONFIGURATION — à vérifier avant de lancer (utilisée si aucun argument)
 # =========================================================================== #
-# Dossier racine de votre Google Drive (Google Drive pour ordinateur) :
-DRIVE = r"G:\Mon Drive"
-# macOS :  DRIVE = os.path.expanduser("~/Library/CloudStorage/GoogleDrive-VOTRE_COURRIEL/Mon disque")
-# Colab :  from google.colab import drive; drive.mount("/content/drive"); DRIVE = "/content/drive/MyDrive"
+# Dossier qui contient toutes les données (copie du Drive sur le serveur UQAR) :
+DONNEES = r"\\sabre.uqar.ca\ldgizc-etu\Pape Latyr Faye\Thése Pape\Article 2\v3"
 
-PROJET = os.path.join(DRIVE, "Donnée Submersion ",        # attention : espace final
-                      "Donnée Submersion Pape nouvelle version")
-VRT_DEFAUT = os.path.join(PROJET, "20261029_mnt", "mnt.vrt")        # + tiles/RIM_*.tif
-MASK_DEFAUT = os.path.join(PROJET, "2100_ssp585-slr-p50", "MASK.gpkg")
+# Chemins attendus ; s'ils n'existent pas, le script cherche lui-même
+# mnt.vrt et MASK.gpkg dans DONNEES (sous-dossiers compris).
+VRT_DEFAUT = os.path.join(DONNEES, "20261029_mnt", "mnt.vrt")        # + tiles/RIM_*.tif
+MASK_DEFAUT = os.path.join(DONNEES, "2100_ssp585-slr-p50", "MASK.gpkg")
 NIVEAUX_DEFAUT = [3.0, 3.5, 4.0, 4.5, 5.0, 6.0]   # m, même référentiel que le MNT
 RESOLUTION_DEFAUT = 2.0                             # m (1 = pleine résolution)
 SORTIES_DEFAUT = "sorties_rimouski"
 # =========================================================================== #
+
+
+def chercher(nom, racine, preference="", profondeur_max=5):
+    """Cherche le fichier `nom` sous `racine` ; préfère un chemin contenant `preference`."""
+    trouves = []
+    racine = os.path.abspath(racine)
+    for dossier, sous, fichiers in os.walk(racine):
+        if dossier[len(racine):].count(os.sep) >= profondeur_max:
+            sous[:] = []
+        if nom in fichiers:
+            trouves.append(os.path.join(dossier, nom))
+    if not trouves:
+        return None
+    trouves.sort(key=lambda c: (preference.lower() not in c.lower(), len(c)))
+    return trouves[0]
 
 
 # --------------------------------------------------------------------------- #
@@ -261,11 +274,20 @@ def main():
     a = p.parse_args()
 
     if not os.path.exists(a.vrt):
-        sys.exit(f"MNT introuvable : {a.vrt}\n-> Corrigez DRIVE dans la section "
-                 "CONFIGURATION en haut du fichier, ou passez --vrt.")
+        print(f"{a.vrt} absent : recherche de mnt.vrt dans {DONNEES} ...")
+        trouve = chercher("mnt.vrt", DONNEES, "mnt") if os.path.isdir(DONNEES) else None
+        if trouve is None:
+            sys.exit(f"MNT introuvable.\n-> Vérifiez DONNEES dans la section "
+                     "CONFIGURATION en haut du fichier, ou passez --vrt \"chemin\\mnt.vrt\".")
+        a.vrt = trouve
+    print(f"MNT    : {a.vrt}")
     if a.mask and not os.path.exists(a.mask):
-        print(f"  ! masque introuvable ({a.mask}) : ignoré")
-        a.mask = None
+        trouve = chercher("MASK.gpkg", DONNEES, "2100") if os.path.isdir(DONNEES) else None
+        if trouve is None:
+            print("  ! MASK.gpkg introuvable : cartes sans contour de référence")
+        a.mask = trouve
+    if a.mask:
+        print(f"Masque : {a.mask}")
 
     os.makedirs(a.out, exist_ok=True)
     tuiles = tuiles_rimouski(a.vrt, a.prefixe)

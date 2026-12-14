@@ -18,8 +18,9 @@ pip install rasterio geopandas pyogrio scipy matplotlib
 
 ## Lancement le plus simple
 
-Ouvrez `submersion_rimouski.py`, vérifiez la ligne `DRIVE = ...` dans la
-section CONFIGURATION (lecteur de Google Drive pour ordinateur), puis lancez :
+Ouvrez `submersion_rimouski.py`, vérifiez la ligne `DONNEES = ...` dans la
+section CONFIGURATION (dossier des données, par défaut sur le serveur UQAR ;
+mnt.vrt et MASK.gpkg y sont cherchés automatiquement), puis lancez :
 
 ```bash
 python submersion_rimouski.py
