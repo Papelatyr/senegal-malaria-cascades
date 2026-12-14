@@ -21,7 +21,11 @@ Sorties (dans --out) :
   - lame_eau_<h>m.tif            : GeoTIFF de la lame d'eau (m)
   - superficies.csv              : superficie inondée par niveau
 
-Exemple :
+Lancement : vérifiez DRIVE dans la section CONFIGURATION, puis
+  python submersion_rimouski.py
+  (ou bouton « Exécuter » dans Spyder / VS Code / PyCharm)
+
+Exemple avec options :
   python submersion_rimouski.py --vrt /chemin/mnt.vrt --mask /chemin/MASK.gpkg \
       --niveaux 3 3.5 4 4.5 5 6 --res 2 --out sorties
 """
@@ -45,6 +49,23 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 from matplotlib.colors import LinearSegmentedColormap, LightSource  # noqa: E402
+
+# =========================================================================== #
+#  CONFIGURATION — à vérifier avant de lancer (utilisée si aucun argument)
+# =========================================================================== #
+# Dossier racine de votre Google Drive (Google Drive pour ordinateur) :
+DRIVE = r"G:\Mon Drive"
+# macOS :  DRIVE = os.path.expanduser("~/Library/CloudStorage/GoogleDrive-VOTRE_COURRIEL/Mon disque")
+# Colab :  from google.colab import drive; drive.mount("/content/drive"); DRIVE = "/content/drive/MyDrive"
+
+PROJET = os.path.join(DRIVE, "Donnée Submersion ",        # attention : espace final
+                      "Donnée Submersion Pape nouvelle version")
+VRT_DEFAUT = os.path.join(PROJET, "20261029_mnt", "mnt.vrt")        # + tiles/RIM_*.tif
+MASK_DEFAUT = os.path.join(PROJET, "2100_ssp585-slr-p50", "MASK.gpkg")
+NIVEAUX_DEFAUT = [3.0, 3.5, 4.0, 4.5, 5.0, 6.0]   # m, même référentiel que le MNT
+RESOLUTION_DEFAUT = 2.0                             # m (1 = pleine résolution)
+SORTIES_DEFAUT = "sorties_rimouski"
+# =========================================================================== #
 
 
 # --------------------------------------------------------------------------- #
@@ -217,17 +238,18 @@ def echelle(ax, extent, longueur=None):
 def main():
     p = argparse.ArgumentParser(description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--vrt", required=True, help="chemin de mnt.vrt")
-    p.add_argument("--mask", help="chemin de MASK.gpkg (optionnel)")
+    p.add_argument("--vrt", default=VRT_DEFAUT, help="chemin de mnt.vrt")
+    p.add_argument("--mask", default=MASK_DEFAUT,
+                   help="chemin de MASK.gpkg (optionnel ; '' pour aucun)")
     p.add_argument("--mask-role", choices=["contour", "mer", "exclure", "aucun"],
                    default="contour",
                    help="contour : contour rouge du masque sur les cartes (référence, "
                         "p. ex. zone submergée 2100) ; mer : polygones = eau libre d'où part la submersion ; "
                         "exclure : zones à ne jamais inonder ; aucun : ignorer")
     p.add_argument("--niveaux", type=float, nargs="+",
-                   default=[3.0, 3.5, 4.0, 4.5, 5.0, 6.0],
+                   default=NIVEAUX_DEFAUT,
                    help="niveaux d'eau en m (même référentiel que le MNT)")
-    p.add_argument("--res", type=float, default=2.0, help="résolution de calcul (m)")
+    p.add_argument("--res", type=float, default=RESOLUTION_DEFAUT, help="résolution de calcul (m)")
     p.add_argument("--z-mer", type=float, default=0.0,
                    help="altitude sous laquelle une cellule est considérée comme mer")
     p.add_argument("--bathtub", action="store_true",
@@ -235,8 +257,15 @@ def main():
     p.add_argument("--prefixe", default="RIM_", help="préfixe des tuiles à lire")
     p.add_argument("--pas-de-zoom", action="store_true",
                    help="garder toute l'emprise au lieu de zoomer sur la côte")
-    p.add_argument("--out", default="sorties_rimouski")
+    p.add_argument("--out", default=SORTIES_DEFAUT)
     a = p.parse_args()
+
+    if not os.path.exists(a.vrt):
+        sys.exit(f"MNT introuvable : {a.vrt}\n-> Corrigez DRIVE dans la section "
+                 "CONFIGURATION en haut du fichier, ou passez --vrt.")
+    if a.mask and not os.path.exists(a.mask):
+        print(f"  ! masque introuvable ({a.mask}) : ignoré")
+        a.mask = None
 
     os.makedirs(a.out, exist_ok=True)
     tuiles = tuiles_rimouski(a.vrt, a.prefixe)

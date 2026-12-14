@@ -18,11 +18,11 @@ pip install rasterio geopandas pyogrio scipy matplotlib
 
 ## Lancement le plus simple
 
-Ouvrez `lancer_rimouski.py`, vérifiez la ligne `DRIVE = ...` (lecteur de
-Google Drive pour ordinateur), puis lancez :
+Ouvrez `submersion_rimouski.py`, vérifiez la ligne `DRIVE = ...` dans la
+section CONFIGURATION (lecteur de Google Drive pour ordinateur), puis lancez :
 
 ```bash
-python lancer_rimouski.py
+python submersion_rimouski.py
 ```
 
 ## Utilisation en ligne de commande
