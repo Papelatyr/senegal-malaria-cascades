@@ -393,15 +393,23 @@ def emprise_inondee(prof, transform, marge_rel=0.06, carre=False):
     return (x0 - m, y0 - m, x1 + m, y1 + m)
 
 
-def emprise_zoom(prof, transform, res, batiments=None, largeur=2500.0, hauteur=1900.0):
-    """Fenêtre de taille fixe contenant le plus de bâtiments exposés (sinon de terre inondée)."""
+POIDS_ZOOM = {"batiments": 1.0, "puits": 25.0, "installations": 25.0}
+
+
+def emprise_zoom(prof, transform, res, enjeux_d=None, poids_types=None,
+                 largeur=2500.0, hauteur=1900.0):
+    """Fenêtre de taille fixe qui contient le plus d'enjeux exposés (pondérés par type :
+    un puits ou une installation de santé compte autant que 25 bâtiments)."""
+    poids_types = poids_types or POIDS_ZOOM
     poids = np.isfinite(prof).astype("float64") * 0.01
-    if batiments is not None and len(batiments):
-        pts = batiments.geometry.representative_point()
+    for t, g in (enjeux_d or {}).items():
+        if g is None or not len(g) or not poids_types.get(t):
+            continue
+        pts = g.geometry.representative_point()
         r, c = rowcol(transform, pts.x.values, pts.y.values)
         r, c = np.asarray(r), np.asarray(c)
         ok = (r >= 0) & (r < prof.shape[0]) & (c >= 0) & (c < prof.shape[1])
-        np.add.at(poids, (r[ok], c[ok]), 1.0)
+        np.add.at(poids, (r[ok], c[ok]), poids_types[t])
     pas = max(1, int(50 / res))                     # agrégation à ~50 m
     h, w = poids.shape[0] // pas, poids.shape[1] // pas
     if h < 2 or w < 2:
@@ -457,6 +465,30 @@ def tuiles(ax, crs, mode, zoom="auto"):
         except Exception as e:
             erreur = e
     raise erreur
+
+
+def emprise_puits(puits, prof, transform, res, marge=400.0, cote_min=1500.0,
+                  cote_max=10000.0):
+    """Cadre qui contient tous les puits exposés (ou leur groupe le plus dense)."""
+    if puits is None or not len(puits):
+        return None
+    pts = puits.geometry.representative_point()
+    x0, x1, y0, y1 = pts.x.min(), pts.x.max(), pts.y.min(), pts.y.max()
+    if max(x1 - x0, y1 - y0) + 2 * marge > cote_max:
+        return emprise_zoom(prof, transform, res, {"puits": puits}, {"puits": 1.0},
+                            largeur=4000.0, hauteur=3000.0)
+    cx_, cy_ = (x0 + x1) / 2, (y0 + y1) / 2
+    w = max(x1 - x0 + 2 * marge, cote_min)
+    h = max(y1 - y0 + 2 * marge, cote_min * 0.76, w * 0.6)
+    w = max(w, h / 0.9)
+    return (cx_ - w / 2, cy_ - h / 2, cx_ + w / 2, cy_ + h / 2)
+
+
+def dans(g, emp):
+    if g is None or not len(g) or emp is None:
+        return 0
+    pts = g.geometry.representative_point()
+    return int(((pts.x >= emp[0]) & (pts.x <= emp[2]) & (pts.y >= emp[1]) & (pts.y <= emp[3])).sum())
 
 
 def fond_de_carte(ax, crs, mode, z_crop, extent, res):
@@ -582,8 +614,8 @@ def carte(prof, repos, z, transform, crs, res, emprise, titre, sous_titre, enjeu
     # enjeux exposés
     sym = {"batiments": dict(marker="s", s=7, facecolor="none", edgecolor="#333",
                              linewidths=0.5, label="Bâtiment exposé"),
-           "puits": dict(marker="v", s=40, facecolor="black", edgecolor="white",
-                         linewidths=0.5, label="Puits exposé"),
+           "puits": dict(marker="v", s=75, facecolor="#0b3d91", edgecolor="white",
+                         linewidths=1.0, label="Puits exposé"),
            "installations": dict(marker="P", s=110, facecolor="#e2231a", edgecolor="white",
                                  linewidths=0.8, label="Installation de santé exposée")}
     if satellite:      # symboles lisibles sur une photo
@@ -594,14 +626,15 @@ def carte(prof, repos, z, transform, crs, res, emprise, titre, sous_titre, enjeu
             continue
         pts = g.geometry.representative_point()
         sel = (pts.x >= xmin) & (pts.x <= xmax) & (pts.y >= ymin) & (pts.y <= ymax)
+        kw = dict(sym[t])
+        lab = kw.pop("label")
         if sel.any():
-            kw = dict(sym[t])
-            lab = kw.pop("label")
-            ax.scatter(pts.x[sel], pts.y[sel], zorder=6, **kw)
-            elems_sup.append(Line2D([], [], ls="", marker=kw["marker"],
-                                    mfc=kw["facecolor"], mec=kw["edgecolor"] if t != "batiments" else "#333",
-                                    ms=7 if t != "batiments" else 5,
-                                    label=f"{lab} ({int(sel.sum())})"))
+            ax.scatter(pts.x[sel], pts.y[sel], zorder=7 if t != "batiments" else 6, **kw)
+        n_ici, n_tot = int(sel.sum()), len(g)
+        compte = f"{n_tot}" if n_ici == n_tot else f"{n_ici} ici / {n_tot} à Rimouski"
+        elems_sup.append(Line2D([], [], ls="", marker=kw["marker"],
+                                mfc=kw["facecolor"], mec=kw["edgecolor"] if t != "batiments" else "#333",
+                                ms=8 if t != "batiments" else 5, label=f"{lab} ({compte})"))
     # légende
     elems = [Patch(fc=c, ec="#888", lw=0.4, label=l) for c, l in zip(COUL, ETIQ)]
     if not satellite:
@@ -780,13 +813,20 @@ def main():
             emp = emprise_inondee(prof, transform)
             carte(prof, repos, z, transform, crs, a.res, emp, titre, sous, enj, a.fond, terre,
                   bornes, os.path.join(a.out, f"carte_{scen}_{hor}.png"), scen, a.z_estran)
-            ez = tuple(a.zoom) if a.zoom else emprise_zoom(prof, transform, a.res,
-                                                           enj.get("batiments"))
+            ez = tuple(a.zoom) if a.zoom else emprise_zoom(prof, transform, a.res, enj)
             if ez:
                 carte(prof, repos, z, transform, crs, a.res, ez, titre + " — zoom", sous, enj,
                       a.fond, terre, bornes, os.path.join(a.out, f"carte_{scen}_{hor}_zoom.png"),
                       scen, a.z_estran)
                 print(f"  zoom : {', '.join(f'{v:.0f}' for v in ez)} (EPSG:32198)")
+            pu = enj.get("puits")
+            if pu is not None and len(pu) and dans(pu, ez) < len(pu):
+                ep = emprise_puits(pu, prof, transform, a.res)
+                if ep:
+                    carte(prof, repos, z, transform, crs, a.res, ep, titre + " — puits", sous,
+                          enj, a.fond, terre, bornes,
+                          os.path.join(a.out, f"carte_{scen}_{hor}_puits.png"), scen, a.z_estran)
+                    print(f"  carte des puits : {dans(pu, ep)} / {len(pu)} puits dans le cadre")
 
     if not lignes:
         sys.exit("Aucun résultat : MASK.gpkg introuvable pour les horizons demandés.")
