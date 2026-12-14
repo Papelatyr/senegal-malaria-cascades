@@ -5,9 +5,9 @@ Cartographie de la submersion côtière à Rimouski en fonction du niveau d'eau.
 Entrées (dossier Google Drive du projet) :
   - mnt.vrt + tiles/*.tif   : MNT LiDAR (EPSG:32198, 1 m). Seules les tuiles
                               dont le nom commence par « RIM_ » sont lues.
-  - MASK.gpkg               : masque (optionnel). Par défaut ses polygones sont
-                              traités comme l'eau libre (fleuve) qui sert de
-                              point de départ à la submersion ; voir --mask-role.
+  - MASK.gpkg               : masque (optionnel). Par défaut son contour est
+                              tracé en rouge sur les cartes, comme référence ;
+                              voir --mask-role.
 
 Méthode (« baignoire connectée ») :
   pour chaque niveau h, une cellule est inondée si z < h ET si elle est reliée
@@ -95,7 +95,8 @@ def rasteriser_masque(mask_path, shape, transform, crs):
     from shapely.geometry import box
 
     bornes = array_bounds(shape[0], shape[1], transform)  # (ouest, sud, est, nord)
-    gdf = gpd.read_file(mask_path, bbox=None)
+    # lecture limitée à l'emprise de Rimouski (le fichier complet est gros)
+    gdf = gpd.read_file(mask_path, bbox=gpd.GeoSeries([box(*bornes)], crs=crs))
     if gdf.crs is not None and crs is not None and gdf.crs != crs:
         gdf = gdf.to_crs(crs)
     gdf = gdf[gdf.intersects(box(*bornes))]
@@ -182,11 +183,14 @@ def emprise_zoom(lames, z, marge=40):
     return slice(r0, r1), slice(c0, c1)
 
 
-def dessiner(ax, hs, lame, extent, vmax, fond_mer):
+def dessiner(ax, hs, lame, extent, vmax, fond_mer, contour=None):
     ax.set_facecolor("#9cc9ea" if fond_mer else "white")
     ax.imshow(hs, cmap="gray", vmin=0, vmax=1, extent=extent, interpolation="bilinear")
     im = ax.imshow(lame, cmap=BLEUS, vmin=0, vmax=vmax, extent=extent,
                    interpolation="nearest", alpha=0.9)
+    if contour is not None and contour.any():
+        ax.contour(contour.astype("uint8"), levels=[0.5], colors="red",
+                   linewidths=0.8, extent=extent, origin="upper")
     ax.set_xticks([])
     ax.set_yticks([])
     for s in ax.spines.values():
@@ -215,8 +219,10 @@ def main():
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--vrt", required=True, help="chemin de mnt.vrt")
     p.add_argument("--mask", help="chemin de MASK.gpkg (optionnel)")
-    p.add_argument("--mask-role", choices=["mer", "exclure", "aucun"], default="mer",
-                   help="mer : polygones = eau libre d'où part la submersion ; "
+    p.add_argument("--mask-role", choices=["contour", "mer", "exclure", "aucun"],
+                   default="contour",
+                   help="contour : contour rouge du masque sur les cartes (référence, "
+                        "p. ex. zone submergée 2100) ; mer : polygones = eau libre d'où part la submersion ; "
                         "exclure : zones à ne jamais inonder ; aucun : ignorer")
     p.add_argument("--niveaux", type=float, nargs="+",
                    default=[3.0, 3.5, 4.0, 4.5, 5.0, 6.0],
@@ -243,11 +249,14 @@ def main():
     print(f"  grille {z.shape[1]} x {z.shape[0]}, z de {np.nanmin(z):.2f} à {np.nanmax(z):.2f} m")
 
     masque_mer = None
+    contour = None
     if a.mask and a.mask_role != "aucun":
         print("Lecture du masque ...")
         m = rasteriser_masque(a.mask, z.shape, transform, crs)
         if m is not None:
-            if a.mask_role == "mer":
+            if a.mask_role == "contour":
+                contour = m
+            elif a.mask_role == "mer":
                 masque_mer = m
             else:  # exclure
                 z = np.where(m, np.inf, z).astype("float32")
@@ -298,7 +307,8 @@ def main():
     cax = fig.add_subplot(gs[0])
     for i, (h, lame) in enumerate(zip(niveaux, lames)):
         ax = fig.add_subplot(gs[i + 1])
-        im = dessiner(ax, hs, lame[rs, cs], extent, vmax, masque_mer is not None)
+        im = dessiner(ax, hs, lame[rs, cs], extent, vmax, masque_mer is not None,
+                       None if contour is None else contour[rs, cs])
         aire = lignes[i][1]
         ax.text(-0.02, 0.5, f"$h$ = {h:g} m", transform=ax.transAxes,
                 ha="right", va="center", fontsize=14)
@@ -317,7 +327,8 @@ def main():
     # une carte par niveau
     for h, lame, (_, aire, _) in zip(niveaux, lames, lignes):
         fig, ax = plt.subplots(figsize=(12, 12 * ratio + 1.2))
-        im = dessiner(ax, hs, lame[rs, cs], extent, vmax, masque_mer is not None)
+        im = dessiner(ax, hs, lame[rs, cs], extent, vmax, masque_mer is not None,
+                       None if contour is None else contour[rs, cs])
         echelle(ax, extent)
         ax.set_title(f"Rimouski — niveau d'eau {h:g} m  ({aire:.2f} km² submergés)")
         fig.colorbar(im, ax=ax, orientation="horizontal", fraction=0.04, pad=0.03,

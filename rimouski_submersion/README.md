@@ -4,9 +4,9 @@
 pour une série de niveaux d'eau, en panneaux empilés (un par niveau).
 
 * MNT : `mnt.vrt` (EPSG:32198, 1 m) — seules les tuiles `RIM_*.tif` sont lues.
-* Masque : `MASK.gpkg` — par défaut, ses polygones sont l'eau libre (le fleuve)
-  d'où part la submersion (`--mask-role mer`). Utiliser `--mask-role exclure`
-  s'il s'agit de zones à ne jamais inonder, ou `aucun` pour l'ignorer.
+* Masque : `MASK.gpkg` (dossier `2100_ssp585-slr-p50`) — par défaut son contour
+  est tracé en rouge comme référence (`--mask-role contour`). Autres choix :
+  `mer` (polygones = fleuve d'où part l'eau), `exclure`, `aucun`.
 * Méthode : baignoire **connectée** (connexité 8) : une cellule est inondée si
   z < niveau et qu'elle est reliée à la mer. `--bathtub` désactive la connexité.
 
@@ -16,7 +16,16 @@ pour une série de niveaux d'eau, en panneaux empilés (un par niveau).
 pip install rasterio geopandas pyogrio scipy matplotlib
 ```
 
-## Utilisation
+## Lancement le plus simple
+
+Ouvrez `lancer_rimouski.py`, vérifiez la ligne `DRIVE = ...` (lecteur de
+Google Drive pour ordinateur), puis lancez :
+
+```bash
+python lancer_rimouski.py
+```
+
+## Utilisation en ligne de commande
 
 Le dossier contenant `mnt.vrt` doit aussi contenir `tiles/RIM_003316.tif`,
 `tiles/RIM_004058.tif` et `tiles/RIM_004676.tif`.
