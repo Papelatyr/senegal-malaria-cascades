@@ -62,7 +62,7 @@ NOM_COURT = {"01": "Îles-de-la-Madeleine", "95": "La Haute-Côte-Nord",
 # ou au nord selon la côte ; Côte-Nord : au-dessus.
 ETIQ_POS = {
     "14": (10, -12, "left"), "12": (-8, 10, "right"), "11": (-2, -40, "center"),
-    "10": (2, -14, "left"), "09": (34, 26, "left"), "08": (6, -14, "left"),
+    "10": (2, -14, "left"), "09": (8, 14, "left"), "08": (6, -14, "left"),
     "04": (0, -16, "center"), "03": (12, 2, "left"), "02": (12, -4, "left"),
     "05": (6, -16, "left"), "06": (-8, -18, "right"), "01": (12, 0, "left"),
     "95": (-10, 8, "right"), "96": (-8, 12, "right"), "971": (0, 14, "center"),
@@ -201,61 +201,66 @@ def emprise(enjeux, marge=45_000):
     return x0 - marge, y0 - marge, x1 + marge, y1 + marge
 
 
-def charger_terres(racine, bbox):
+ICI = os.path.dirname(os.path.abspath(__file__))
+TERRES_LIVREES = os.path.join(ICI, "donnees", "terres_est_quebec.gpkg")
+
+
+def charger_terres(racine, bbox, chemin=None):
+    """Terres émergées (Natural Earth 1:10 M).  Un extrait pour l'Est du Québec
+    est livré avec le script (donnees/terres_est_quebec.gpkg)."""
     import geopandas as gpd
     from shapely.geometry import box
-    f = chercher("ne_10m_land.geojson", racine) or chercher("ne_10m_land.shp", racine)
+    f = chemin or (TERRES_LIVREES if os.path.isfile(TERRES_LIVREES) else None) \
+        or chercher("ne_10m_land.geojson", racine) or chercher("ne_10m_land.shp", racine)
     if f is None:
-        print("[!] ne_10m_land introuvable : pas de trait de côte de fond.")
-        return None
-    cadre = gpd.GeoSeries([box(*bbox)], crs=CRS).buffer(200_000).to_crs(4326)
-    terres = gpd.read_file(f, bbox=tuple(cadre.total_bounds))
-    # Découpe en degrés avant la reprojection (évite les points infinis)
-    terres = gpd.clip(terres.to_crs(4326), box(*cadre.total_bounds)).explode(index_parts=False)
-    terres = terres[~terres.is_empty].to_crs(CRS)
+        sys.exit("[!] Trait de côte introuvable : copie le dossier « donnees » livré avec "
+                 "le script à côté de cartographie_mrc.py, ou donne --terres ne_10m_land.geojson")
+    print(f"  trait de côte : {f}")
+    cadre = gpd.GeoSeries([box(*bbox)], crs=CRS).buffer(200_000)
+    terres = gpd.read_file(f)
+    if terres.crs is None or terres.crs.to_epsg() != 32198:
+        c4326 = cadre.to_crs(4326)
+        terres = gpd.clip(terres.to_crs(4326), box(*c4326.total_bounds)).explode(index_parts=False)
+        terres = terres[~terres.is_empty].to_crs(CRS)
+    terres = gpd.clip(terres, box(*cadre.total_bounds))
     terres["geometry"] = terres.geometry.buffer(0)
     return terres[terres.is_valid & ~terres.is_empty]
 
 
+def chercher_large(nom, racine, niveaux_parents=3):
+    """Cherche sous `racine`, puis sous ses dossiers parents (jusqu'à 3 niveaux)."""
+    f = chercher(nom, racine)
+    d = os.path.abspath(racine) if racine else ""
+    for _ in range(niveaux_parents):
+        if f or not d:
+            break
+        parent = os.path.dirname(d)
+        if parent == d:
+            break
+        d = parent
+        print(f"  ... recherche de {nom} sous {d}")
+        f = chercher(nom, d, profondeur_max=4)
+    return f
+
+
 def charger_mrc(racine, chemin=None):
-    """Limites des MRC (DR 2021).  Retourne (GeoDataFrame | None, noms, pop)."""
+    """Limites des MRC (DR 2021, champs CO_MRC, NOM_MRC, Population).
+    Retourne (GeoDataFrame | None, noms, population)."""
     import geopandas as gpd
-    f = chemin or chercher("DR_2021_QC_LimNum_harmo.shp", racine)
+    f = chemin or chercher_large("DR_2021_QC_LimNum_harmo.shp", racine)
     if f and os.path.isfile(f):
         g = gpd.read_file(f).to_crs(CRS)
         g["co_mrc"] = code_mrc(g["CO_MRC"])
         print(f"  limites MRC : {f}")
         return g, dict(zip(g.co_mrc, g.NOM_MRC)), dict(zip(g.co_mrc, g.Population))
-    # Table attributaire seule (sans géométrie) : noms et populations
-    f = chercher("DR_2021_QC_LimNum_harmo.dbf", racine) or chercher("DR_attributs.dbf", racine)
-    if f:
-        import pyogrio
-        a = pyogrio.read_dataframe(f, read_geometry=False, encoding="utf-8")
-        a["co_mrc"] = code_mrc(a["CO_MRC"])
-        print("[!] DR_2021_QC_LimNum_harmo.shp introuvable : limites approximatives.")
-        return None, dict(zip(a.co_mrc, a.NOM_MRC)), dict(zip(a.co_mrc, a.Population))
-    print("[!] Limites MRC introuvables : limites approximatives, sans population.")
+    print("\n" + "=" * 78 +
+          "\n[!] LIMITES DES MRC INTROUVABLES (DR_2021_QC_LimNum_harmo.shp).\n"
+          "    Les cartes sont faites sans limites de MRC (symboles seulement) et la\n"
+          "    carte du taux pour 1 000 habitants est remplacée par la valeur exposée.\n"
+          "    Pour les limites, relance avec le chemin du fichier, par exemple :\n"
+          '    python cartographie_mrc.py --mrc "...\\Limites QC\\Limites MRC\\'
+          'DR_2021_QC_LimNum_harmo.shp"\n' + "=" * 78 + "\n")
     return None, {}, {}
-
-
-def mrc_approximatives(enjeux, terres):
-    """Territoires approximatifs : cellules de Voronoï des enjeux, regroupées
-    par MRC et découpées sur les terres (aperçu seulement)."""
-    import geopandas as gpd
-    from shapely import voronoi_polygons, MultiPoint
-    pts = pd.concat([enjeux[k][["co_mrc", "geometry"]] for k in enjeux])
-    pts = gpd.GeoDataFrame(pts, crs=CRS)
-    pts["x"], pts["y"] = pts.geometry.x.round(-2), pts.geometry.y.round(-2)
-    pts = pts.drop_duplicates(["x", "y"])
-    cellules = gpd.GeoDataFrame(
-        geometry=list(voronoi_polygons(MultiPoint(list(pts.geometry))).geoms), crs=CRS)
-    cellules = gpd.sjoin(cellules, pts[["co_mrc", "geometry"]], predicate="contains")
-    g = cellules.dissolve("co_mrc").reset_index()[["co_mrc", "geometry"]]
-    zone = pts.geometry.buffer(35_000).union_all().buffer(-10_000).buffer(10_000)
-    if terres is not None:
-        zone = zone.intersection(terres.union_all())
-    g["geometry"] = g.geometry.intersection(zone)
-    return g
 
 
 # --------------------------------------------------------------------------- #
@@ -264,7 +269,8 @@ def mrc_approximatives(enjeux, terres):
 def fond(ax, bbox, terres, mrc, remplissage=None):
     ax.set_facecolor(MER)
     if terres is not None:
-        terres.plot(ax=ax, color=TERRE_HORS, edgecolor="none", zorder=1)
+        terres.plot(ax=ax, color=TERRE_HORS if mrc is not None else TERRE,
+                    edgecolor="none", zorder=1)
     if mrc is not None:
         if remplissage is None:
             mrc.plot(ax=ax, color=TERRE, edgecolor="none", zorder=2)
@@ -385,8 +391,7 @@ def source(fig, pos, approx):
          "repos et supplément de vagues.\nBâtiments disparus, erronés ou indéterminés exclus. "
          "Fond : Natural Earth.  Projection : Québec Lambert (EPSG:32198).")
     if approx:
-        t += ("  APERÇU : limites de MRC approximatives (Voronoï des enjeux) ; le script "
-              "utilise DR_2021_QC_LimNum_harmo.shp lorsqu'il le trouve.")
+        t += "  Limites de MRC non disponibles lors de la production de cette figure."
     fig.text(pos["_g"], texte_haut(fig, pos, "source", 0.12), t, fontsize=6.6,
              color=TXT3, ha="left", va="top", linespacing=1.45)
 
@@ -579,22 +584,26 @@ def figure_synthese(t, enjeux, mrc, terres, bbox, noms, pop, approx, out):
     bornes = [0, 10, 25, 50, 100, 1e9]
     couleurs = [BLEU[100], BLEU[250], BLEU[400], BLEU[550], BLEU[700]]
     cmap, norm = ListedColormap(couleurs), BoundaryNorm(bornes, len(couleurs))
-    if len(taux):
+    pos_m = ancres(enjeux[(2100, "batiments")])
+    if mrc is not None and len(taux):
         m = mrc.merge(taux.rename("taux"), left_on="co_mrc", right_index=True, how="left")
         rempl = [cmap(norm(v)) if pd.notna(v) else TERRE_HORS for v in m["taux"]]
         fond(ax, bbox, terres, m, remplissage=rempl)
         masquer_mer(ax, m, terres)
-        vals = taux.map(lambda v: fr(v, 0) + " ‰")
-    else:
-        fond(ax, bbox, terres, mrc)
-        masquer_mer(ax, mrc, terres)
-        vals = t.batiments_2100.map(fr)
-    pos_m = ancres(enjeux[(2100, "batiments")])
-    ax.scatter(pos_m.x, pos_m.y, s=9, color=TXT, edgecolor="white", lw=0.6, zorder=25)
-    etiquettes(ax, pos_m, noms, vals, codes=t.index)
+        ax.scatter(pos_m.x, pos_m.y, s=9, color=TXT, edgecolor="white", lw=0.6, zorder=25)
+        etiquettes(ax, pos_m, noms, taux.map(lambda v: fr(v, 0) + " ‰"), codes=t.index)
+        legende_rampe(ax, couleurs, ["< 10", "10–25", "25–50", "50–100", "≥ 100"],
+                      "Bâtiments exposés pour 1 000 habitants\n(‰), horizon 2100", 0.745, 0.44)
+    else:   # sans limites de MRC : cercles de valeur exposée
+        fond(ax, bbox, terres, None)
+        v60, v100 = t["valeur_M$_2060"], t["valeur_M$_2100"]
+        echelle = np.pi * 30 ** 2 / max(v100.max(), 1)
+        cercles(ax, pos_m, v60, v100, echelle)
+        etiquettes(ax, pos_m, noms, v100.map(lambda v: fr(v) + " M$"), codes=t.index,
+                   rayons=np.sqrt(v100 * echelle / np.pi))
+        legende_cercles(ax, [50, 200, 500], echelle, 0.80, 0.42,
+                        "Valeur foncière exposée", unite=" M$")
     echelle_nord(ax)
-    legende_rampe(ax, couleurs, ["< 10", "10–25", "25–50", "50–100", "≥ 100"],
-                  "Bâtiments exposés pour 1 000 habitants\n(‰), horizon 2100", 0.745, 0.44)
 
     axb = axes(fig, pos, "colonnes", g=pos["_g"] + 0.035, haut=0.45, bas=1.0)
     colonnes(axb, t, "valeur_M$_2060", "valeur_M$_2100", ylabel="Valeur foncière exposée (M$)")
@@ -761,6 +770,7 @@ def main():
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--donnees", default=DONNEES, help="dossier racine des données (v3)")
     ap.add_argument("--mrc", default=None, help="chemin de DR_2021_QC_LimNum_harmo.shp")
+    ap.add_argument("--terres", default=None, help="terres émergées (défaut : extrait livré)")
     ap.add_argument("--out", default="cartes_mrc", help="dossier de sortie")
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
@@ -770,11 +780,9 @@ def main():
     enjeux = {(h, ty): charger_enjeux(a.donnees, h, ty)
               for h in HORIZONS for ty in ("batiments", "puits", "installations")}
     bbox = emprise({k: v for k, v in enjeux.items() if k[1] == "batiments"})
-    terres = charger_terres(a.donnees, bbox)
+    terres = charger_terres(a.donnees, bbox, a.terres)
     mrc, noms, pop = charger_mrc(a.donnees, a.mrc)
     approx = mrc is None
-    if approx:
-        mrc = mrc_approximatives({k: v for k, v in enjeux.items() if k[1] == "batiments"}, terres)
     # Noms manquants : ceux des données d'enjeux
     b = enjeux[(2100, "batiments")]
     for c, n in zip(b.co_mrc, b.get("mrs_nm_mrc", b.get("MRC"))):

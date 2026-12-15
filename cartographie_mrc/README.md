@@ -21,17 +21,12 @@ Script : `cartographie_mrc.py`. Il produit quatre figures (PNG à 300 dpi) et un
 ## Lancer
 ```
 pip install geopandas pyogrio matplotlib
-python cartographie_mrc.py
+python cartographie_mrc.py --mrc "\\sabre.uqar.ca\...\Limites QC\Limites MRC\DR_2021_QC_LimNum_harmo.shp"
 ```
-Par défaut, le script cherche les données sous `\\sabre.uqar.ca\ldgizc-etu\Pape Latyr Faye\Thése Pape\Article 2\v3`, jusqu'à cinq niveaux de sous-dossiers. Fichiers recherchés :
-- `infra-*.gpkg` ;
-- `DR_2021_QC_LimNum_harmo.shp` ;
-- `ne_10m_land.geojson`.
-
-Options :
-- `--donnees` : autre dossier de données ;
-- `--mrc` : chemin du shapefile des MRC ;
+- Les enjeux (`infra-*.gpkg`) sont cherchés sous `--donnees`. Par défaut : `\\sabre.uqar.ca\ldgizc-etu\Pape Latyr Faye\Thése Pape\Article 2\v3`.
+- Le trait de côte est livré avec le script, dans `donnees/terres_est_quebec.gpkg` (extrait Natural Earth). Garde ce dossier à côté du script.
+- Les limites des MRC (`DR_2021_QC_LimNum_harmo.shp`, dossier « Limites QC/Limites MRC ») sont cherchées sous `--donnees`, puis dans les dossiers parents. Si le script ne les trouve pas, il **le dit clairement**. Il produit alors les cartes sans limites de MRC : symboles seulement, et la carte du taux pour 1 000 habitants est remplacée par la valeur exposée. Donne le chemin avec `--mrc`.
 - `--out` : dossier de sortie (défaut `cartes_mrc`).
 
 ## Aperçu (`apercu/`)
-Les aperçus ont été générés à partir des vraies données d'enjeux. La couche des MRC (14,6 Mo) n'a pas pu être transférée : les limites de MRC y sont donc **approximatives**. Ce sont des cellules de Voronoï des enjeux, et la figure le signale. Sur ton poste, le script utilise le vrai `DR_2021_QC_LimNum_harmo.shp`.
+Les aperçus sont faits avec les vraies données d'enjeux, sans les limites de MRC : le fichier de 14,6 Mo ne passe pas par le connecteur Drive. Avec `--mrc`, la première figure devient une carte des MRC colorées selon le nombre de bâtiments exposés pour 1 000 habitants, et les limites de MRC apparaissent sur toutes les cartes.
